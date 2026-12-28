@@ -221,7 +221,7 @@ function shoot(): void {
   if (state.phase !== 'aiming') return;
   if (controls.power < 0.02) return;
 
-  const maxSpeed = 23; // top shot speed — kept moderate for a slower, controllable pace
+  const maxSpeed = 18; // top shot speed — kept low for a slow, controllable pace
   const speed = controls.power * maxSpeed;
   const vx = Math.cos(controls.angle) * speed;
   const vy = Math.sin(controls.angle) * speed;
