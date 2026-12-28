@@ -1,1 +1,385 @@
-console.log('8ballAI — under construction');
+import './style.css';
+import {
+  createPhysicsWorld,
+  createBall,
+  removeBall,
+  shootBall,
+  allBallsStopped,
+  stepPhysics,
+  TABLE,
+  type PhysicsWorld,
+} from './physics/engine';
+import { rackPositions, cueBallStart } from './physics/balls';
+import { createInitialState, otherPlayer, type GameState } from './game/state';
+import { evaluateShot } from './game/rules';
+import { awardWin, awardLoss } from './game/economy';
+import { findCloth, findCue } from './data/shop';
+import {
+  renderTable,
+  renderBall,
+  renderCue,
+  renderSpinWidget,
+  CANVAS_W,
+  CANVAS_H,
+  type RenderState,
+} from './render/renderer';
+import { PointerControls } from './ui/controls';
+import { createHud } from './ui/hud';
+import { createStore } from './ui/store';
+
+const app = document.getElementById('app')!;
+app.style.cssText = 'position:relative; display:flex; flex-direction:column; align-items:center; min-height:100vh; background:#0a0a0a;';
+
+// ---------- Canvas ----------
+const canvas = document.createElement('canvas');
+canvas.width = CANVAS_W;
+canvas.height = CANVAS_H;
+canvas.style.cssText = 'max-width:100%; height:auto; touch-action:none; border-radius:8px;';
+const ctx = canvas.getContext('2d')!;
+app.appendChild(canvas);
+
+// ---------- Game objects ----------
+let world: PhysicsWorld = createPhysicsWorld();
+let state: GameState = createInitialState();
+const controls = new PointerControls();
+
+function setupBalls(): void {
+  // Clear existing balls
+  for (const id of [...world.ballBodies.keys()]) {
+    removeBall(world, id);
+  }
+  // Cue ball
+  const cue = cueBallStart();
+  createBall(world, { id: 0, x: cue.x, y: cue.y, isCue: true });
+  // Racked balls
+  for (const { id, x, y } of rackPositions()) {
+    createBall(world, { id, x, y });
+  }
+}
+
+function resetGame(): void {
+  state = createInitialState();
+  state.phase = 'aiming';
+  state.message = `${state.players[0].name} breaks!`;
+  setupBalls();
+  controls.resetSpin();
+  controls.resetPower();
+  hud.setMessage(state.message);
+  hud.update(state);
+}
+
+// ---------- UI ----------
+const hud = createHud(app);
+hud.onNewGame(() => {
+  resetGame();
+});
+hud.onOpenStore(() => {
+  store.open(state.currentPlayer);
+});
+hud.onMenu(() => {
+  state.phase = 'menu';
+  showMenu();
+});
+
+const store = createStore(
+  app,
+  () => state,
+  () => {
+    hud.update(state);
+    // Return to game over screen if game is over
+    if (state.phase === 'gameover' || (state.phase === 'store' && state.winner !== null)) {
+      state.phase = 'gameover';
+      showGameOver();
+    } else if (state.phase === 'menu') {
+      showMenu();
+    } else {
+      state.phase = 'aiming';
+    }
+  },
+  () => {
+    hud.update(state);
+  },
+);
+
+// ---------- Menu overlay ----------
+let menuEl: HTMLElement | null = null;
+function showMenu(): void {
+  if (menuEl) menuEl.remove();
+  menuEl = document.createElement('div');
+  menuEl.style.cssText = `
+    position:absolute; inset:0; background:rgba(0,0,0,0.9); z-index:200;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    color:#fff; font-family:system-ui,sans-serif; gap:16px; text-align:center; padding:20px;
+  `;
+  menuEl.innerHTML = `
+    <h1 style="font-size:42px; margin:0; color:#ffd700;">8ballAI</h1>
+    <p style="opacity:0.8; max-width:400px;">Realistic 8-ball pool with physics, spin, power, a store, and turn-based multiplayer.</p>
+    <button id="menu-play" style="background:#2a6a3a;color:#fff;border:none;border-radius:8px;padding:14px 40px;font-size:18px;font-weight:700;cursor:pointer;">Play</button>
+    <p style="font-size:12px; opacity:0.5; max-width:360px;">
+      Controls: Drag near the cue ball to aim &amp; set power. Drag the red-dot widget to add spin.
+      Release to shoot. Mouse and touch supported.
+    </p>
+  `;
+  app.appendChild(menuEl);
+  menuEl.querySelector('#menu-play')!.addEventListener('click', () => {
+    menuEl!.remove();
+    menuEl = null;
+    resetGame();
+  });
+}
+
+// ---------- Shot tracking ----------
+let shotActive = false;
+let shotPocketed: number[] = [];
+let cuePocketedThisShot = false;
+let firstContactId: number | null = null;
+const pocketedThisShotSet = new Set<number>();
+
+// Pocket detection via distance check (simpler and more reliable than sensors for fast balls)
+function checkPockets(): void {
+  const pockets = [
+    { x: 0, y: 0 }, { x: TABLE.width, y: 0 }, { x: 0, y: TABLE.height }, { x: TABLE.width, y: TABLE.height },
+    { x: TABLE.width / 2, y: 0 }, { x: TABLE.width / 2, y: TABLE.height },
+  ];
+  for (const [id, body] of world.ballBodies.entries()) {
+    const pos = body.position;
+    for (const pk of pockets) {
+      const d = Math.hypot(pos.x - pk.x, pos.y - pk.y);
+      if (d < TABLE.pocketRadius * 0.8) {
+        if (id === 0) {
+          cuePocketedThisShot = true;
+        } else if (!pocketedThisShotSet.has(id)) {
+          pocketedThisShotSet.add(id);
+          shotPocketed.push(id);
+        }
+        removeBall(world, id);
+        break;
+      }
+    }
+  }
+}
+
+// First-contact detection
+function detectFirstContact(): void {
+  const cue = world.ballBodies.get(0);
+  if (!cue) return;
+  const cuePos = cue.position;
+  for (const [id, body] of world.ballBodies.entries()) {
+    if (id === 0) continue;
+    const d = Math.hypot(body.position.x - cuePos.x, body.position.y - cuePos.y);
+    if (d < TABLE.ballRadius * 2 + 2) {
+      if (firstContactId === null) {
+        firstContactId = id;
+      }
+    }
+  }
+}
+
+// ---------- Shooting ----------
+function shoot(): void {
+  if (state.phase !== 'aiming') return;
+  if (controls.power < 0.02) return;
+
+  const maxSpeed = 28; // max pixels/frame-ish velocity
+  const speed = controls.power * maxSpeed;
+  const vx = Math.cos(controls.angle) * speed;
+  const vy = Math.sin(controls.angle) * speed;
+  // Side spin -> angular velocity; top/back spin -> slight velocity tweak (simplified)
+  const spin = controls.spinX * 0.3;
+
+  shootBall(world, 0, vx, vy, spin);
+
+  state.phase = 'shooting';
+  shotActive = true;
+  shotPocketed = [];
+  cuePocketedThisShot = false;
+  firstContactId = null;
+  pocketedThisShotSet.clear();
+  controls.resetPower();
+  hud.setMessage('');
+}
+
+// ---------- Shot resolution ----------
+function resolveShot(): void {
+  shotActive = false;
+  const outcome = evaluateShot(state, shotPocketed, cuePocketedThisShot, firstContactId);
+
+  // Handle cue ball pocketed -> respot or ball in hand (simplified: respot at start)
+  if (cuePocketedThisShot) {
+    const cue = cueBallStart();
+    createBall(world, { id: 0, x: cue.x, y: cue.y, isCue: true });
+  }
+
+  switch (outcome.type) {
+    case 'win': {
+      state.phase = 'gameover';
+      state.winner = outcome.winner;
+      const winner = state.players[outcome.winner];
+      const reward = awardWin(winner, state.winStreak);
+      state.message = `${winner.name} wins! +${reward} coins`;
+      break;
+    }
+    case 'lose': {
+      state.phase = 'gameover';
+      state.winner = outcome.winner;
+      const winner = state.players[outcome.winner];
+      const loser = state.players[otherPlayer(outcome.winner)];
+      const reward = awardWin(winner, 0);
+      awardLoss(loser);
+      state.message = `${winner.name} wins! ${loser.name} pocketed the 8 ball early. +${reward} coins`;
+      break;
+    }
+    case 'foul': {
+      state.currentPlayer = otherPlayer(state.currentPlayer);
+      state.message = `${outcome.reason}. Ball in hand for ${state.players[state.currentPlayer].name}.`;
+      state.phase = 'aiming';
+      break;
+    }
+    case 'continue': {
+      state.message = `${state.players[state.currentPlayer].name} pockets a ball — shoot again!`;
+      state.phase = 'aiming';
+      break;
+    }
+    case 'switch': {
+      state.currentPlayer = otherPlayer(state.currentPlayer);
+      state.message = `${state.players[state.currentPlayer].name}'s turn.`;
+      state.phase = 'aiming';
+      break;
+    }
+  }
+
+  state.shotNumber += 1;
+  state.pocketedThisShot = [];
+  hud.setMessage(state.message);
+  hud.update(state);
+
+  if (state.phase === 'gameover') {
+    setTimeout(() => showGameOver(), 1500);
+  }
+}
+
+function showGameOver(): void {
+  if (menuEl) menuEl.remove();
+  menuEl = document.createElement('div');
+  menuEl.style.cssText = `
+    position:absolute; inset:0; background:rgba(0,0,0,0.9); z-index:200;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    color:#fff; font-family:system-ui,sans-serif; gap:16px;
+  `;
+  const winner = state.players[state.winner ?? 0];
+  menuEl.innerHTML = `
+    <h1 style="font-size:36px; margin:0; color:#ffd700;">${winner.name} Wins!</h1>
+    <div style="font-size:18px;">Wallet: ${state.players[0].name} ${state.players[0].wallet}c · ${state.players[1].name} ${state.players[1].wallet}c</div>
+    <button id="go-again" style="background:#2a6a3a;color:#fff;border:none;border-radius:8px;padding:12px 32px;font-size:16px;font-weight:700;cursor:pointer;">Play Again</button>
+    <button id="to-store" style="background:#8a6a1a;color:#fff;border:none;border-radius:8px;padding:12px 32px;font-size:16px;font-weight:700;cursor:pointer;">Visit Store</button>
+  `;
+  app.appendChild(menuEl);
+  menuEl.querySelector('#go-again')!.addEventListener('click', () => {
+    menuEl!.remove(); menuEl = null; resetGame();
+  });
+  menuEl.querySelector('#to-store')!.addEventListener('click', () => {
+    menuEl!.remove(); menuEl = null;
+    state.phase = 'store';
+    store.open(state.currentPlayer);
+  });
+}
+
+// ---------- Pointer events ----------
+function pointerPos(e: PointerEvent): { x: number; y: number } {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width / rect.width;
+  const scaleY = canvas.height / rect.height;
+  return { x: (e.clientX - rect.left) * scaleX, y: (e.clientY - rect.top) * scaleY };
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (state.phase !== 'aiming' || shotActive) return;
+  const cue = world.ballBodies.get(0);
+  if (!cue) return;
+  const { x, y } = pointerPos(e);
+  if (controls.onPointerDown(x, y, cue.position, e.pointerId)) {
+    canvas.setPointerCapture(e.pointerId);
+  }
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  if (state.phase !== 'aiming' || shotActive) return;
+  const cue = world.ballBodies.get(0);
+  if (!cue) return;
+  const { x, y } = pointerPos(e);
+  controls.onPointerMove(x, y, cue.position);
+});
+
+canvas.addEventListener('pointerup', () => {
+  if (state.phase !== 'aiming' || shotActive) return;
+  controls.onPointerUp();
+  shoot();
+});
+
+canvas.addEventListener('pointercancel', () => {
+  controls.onPointerUp();
+});
+
+// ---------- Render loop ----------
+function currentRenderState(): RenderState {
+  const cue = world.ballBodies.get(0);
+  const cuePos = cue ? { x: cue.position.x, y: cue.position.y } : cueBallStart();
+  const ballPositions = new Map<number, { x: number; y: number }>();
+  for (const [id, body] of world.ballBodies.entries()) {
+    ballPositions.set(id, { x: body.position.x, y: body.position.y });
+  }
+  const player = state.players[state.currentPlayer];
+  return {
+    cloth: findCloth(player.activeCloth),
+    cue: findCue(player.activeCue),
+    cueBallPos: cuePos,
+    aimAngle: controls.angle,
+    power: controls.power,
+    spinX: controls.spinX,
+    spinY: controls.spinY,
+    showCue: state.phase === 'aiming' && !shotActive && !!cue,
+    ballInHand: cuePocketedThisShot,
+    ballPositions,
+    pocketedIds: new Set(state.pocketedEver),
+  };
+}
+
+function render(): void {
+  ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+  const rs = currentRenderState();
+  renderTable(ctx, rs.cloth);
+  // Draw balls (skip cue ball, drawn with cue)
+  for (const [id, pos] of rs.ballPositions.entries()) {
+    if (id === 0) continue;
+    renderBall(ctx, id, pos.x, pos.y);
+  }
+  // Cue ball
+  if (rs.ballPositions.has(0)) {
+    renderBall(ctx, 0, rs.cueBallPos.x, rs.cueBallPos.y);
+  }
+  renderCue(ctx, rs);
+  renderSpinWidget(ctx, rs.cueBallPos, rs.spinX, rs.spinY, state.phase === 'aiming' && !shotActive);
+}
+
+function loop(_now: number): void {
+  if (state.phase === 'shooting' || shotActive) {
+    // Fixed timestep physics
+    stepPhysics(world);
+    detectFirstContact();
+    checkPockets();
+    if (allBallsStopped(world)) {
+      resolveShot();
+    }
+  }
+
+  render();
+  requestAnimationFrame(loop);
+}
+
+// ---------- Boot ----------
+setupBalls();
+state.phase = 'menu';
+hud.update(state);
+hud.setMessage('Press Play to start');
+showMenu();
+requestAnimationFrame(loop);
