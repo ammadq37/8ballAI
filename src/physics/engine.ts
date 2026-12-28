@@ -18,8 +18,8 @@ export const PHYSICS = {
   frictionStatic: 0.9,
   // Ball-ball restitution: pool balls are quite elastic
   restitution: 0.92,
-  // Rail restitution: slightly less bouncy than ball-ball
-  railRestitution: 0.7,
+  // Cushions rebound with most of the ball's momentum (lively bounce)
+  railRestitution: 0.85,
   density: 0.001,
   // Linear damping simulates cloth drag on rolling balls (kept low for long rolls)
   frictionAir: 0.003,
