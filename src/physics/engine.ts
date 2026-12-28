@@ -13,9 +13,15 @@ export const TABLE = {
 
 // Realistic pool ball physics constants
 export const PHYSICS = {
-  // Cloth friction: low values let balls roll long distances
+  // Cushion sliding friction: low values let balls roll long distances
   friction: 0.003,
-  frictionStatic: 0.9,
+  // Matter.js combines contact friction as min(friction) * max(frictionStatic)
+  // and can cancel tangential velocity under the static limit — high static
+  // friction makes touching balls/cushions glue together. Keep it near zero
+  // everywhere so balls slide off each other while still resting in contact.
+  frictionStatic: 0.05,
+  // Ball contacts are nearly frictionless (polished resin)
+  ballFriction: 0.001,
   // Ball-ball restitution: pool balls are quite elastic
   restitution: 0.92,
   // Cushions rebound with most of the ball's momentum (lively bounce)
@@ -56,6 +62,7 @@ export function createPhysicsWorld(): PhysicsWorld {
     isStatic: true,
     restitution: PHYSICS.railRestitution,
     friction: PHYSICS.friction,
+    frictionStatic: PHYSICS.frictionStatic,
     label: 'rail',
   };
 
@@ -143,7 +150,7 @@ export function createBall(world: PhysicsWorld, opts: BallOptions): Matter.Body 
   void H;
   const body = Bodies.circle(opts.x, opts.y, TABLE.ballRadius, {
     restitution: PHYSICS.restitution,
-    friction: PHYSICS.friction,
+    friction: PHYSICS.ballFriction,
     frictionStatic: PHYSICS.frictionStatic,
     frictionAir: PHYSICS.frictionAir,
     density: PHYSICS.density,
