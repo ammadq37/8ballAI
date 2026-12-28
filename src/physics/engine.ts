@@ -1,0 +1,205 @@
+import Matter from 'matter-js';
+
+const { Engine, World, Bodies, Body, Sleeping } = Matter;
+
+// Table playing surface dimensions (2:1 ratio, regulation style)
+export const TABLE = {
+  width: 1000,
+  height: 500,
+  rail: 60, // rail width outside playing surface
+  pocketRadius: 26,
+  ballRadius: 12.5,
+};
+
+// Realistic pool ball physics constants
+export const PHYSICS = {
+  // Cloth friction: pool balls roll far. Low friction = long roll.
+  friction: 0.004,
+  frictionStatic: 0.9,
+  // Ball-ball restitution: pool balls are quite elastic
+  restitution: 0.92,
+  // Rail restitution: slightly less bouncy than ball-ball
+  railRestitution: 0.7,
+  density: 0.001,
+  // Linear damping simulates cloth drag on rolling balls
+  frictionAir: 0.004,
+  // Sleep threshold: let balls come to rest
+  sleepThreshold: 60,
+};
+
+export interface PhysicsWorld {
+  engine: Matter.Engine;
+  tableBodies: Matter.Body[];
+  ballBodies: Map<number, Matter.Body>;
+  pocketZones: Matter.Body[];
+}
+
+export function createPhysicsWorld(): PhysicsWorld {
+  const engine = Engine.create({
+    enableSleeping: true,
+    positionIterations: 12,
+    velocityIterations: 8,
+    constraintIterations: 4,
+  });
+
+  // Global friction air for realistic rolling deceleration
+  engine.gravity.scale = 0; // top-down view, no gravity
+
+  const tableBodies: Matter.Body[] = [];
+  const ballBodies = new Map<number, Matter.Body>();
+  const pocketZones: Matter.Body[] = [];
+
+  const { width: W, height: H, rail: R, pocketRadius: PR } = TABLE;
+  const t = 40; // wall thickness
+
+  const railOpts = {
+    isStatic: true,
+    restitution: PHYSICS.railRestitution,
+    friction: PHYSICS.friction,
+    label: 'rail',
+  };
+
+  // Build rails as segments between pockets so balls can fall in.
+  // Corner pocket centers
+  const corners = [
+    { x: 0, y: 0 },
+    { x: W, y: 0 },
+    { x: 0, y: H },
+    { x: W, y: H },
+  ];
+  // Side pocket centers (middle of top and bottom rails)
+  const sides = [
+    { x: W / 2, y: 0 },
+    { x: W / 2, y: H },
+  ];
+
+  const allPockets = [...corners, ...sides];
+
+  // Helper to create a rail segment from point A to point B
+  function railSegment(x1: number, y1: number, x2: number, y2: number) {
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2;
+    const length = Math.hypot(x2 - x1, y2 - y1);
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    const body = Bodies.rectangle(cx, cy, length, t, {
+      ...railOpts,
+      angle,
+    });
+    tableBodies.push(body);
+    return body;
+  }
+
+  // Top rail: from top-left corner pocket to top-middle pocket, then to top-right corner pocket
+  const topY = -t / 2;
+  railSegment(corners[0].x + PR, topY, sides[0].x - PR, topY);
+  railSegment(sides[0].x + PR, topY, corners[1].x - PR, topY);
+
+  // Bottom rail
+  const botY = H + t / 2;
+  railSegment(corners[2].x + PR, botY, sides[1].x - PR, botY);
+  railSegment(sides[1].x + PR, botY, corners[3].x - PR, botY);
+
+  // Left rail: between the two left corner pockets
+  const leftX = -t / 2;
+  railSegment(leftX, corners[0].y + PR, leftX, corners[2].y - PR);
+
+  // Right rail
+  const rightX = W + t / 2;
+  railSegment(rightX, corners[1].y + PR, rightX, corners[3].y - PR);
+
+  // Pocket sensor zones (slightly larger than visual pocket)
+  for (const p of allPockets) {
+    const zone = Bodies.circle(p.x, p.y, PR * 0.9, {
+      isStatic: true,
+      isSensor: true,
+      label: 'pocket',
+    });
+    pocketZones.push(zone);
+  }
+
+  // Invisible boundary walls behind pockets to catch balls that miss the sensor
+  // (keeps balls from escaping the table entirely)
+  const catchOpts = { ...railOpts, isStatic: true };
+  tableBodies.push(Bodies.rectangle(W / 2, -R - t, W + R * 2 + t * 2, t, catchOpts)); // top catch
+  tableBodies.push(Bodies.rectangle(W / 2, H + R + t, W + R * 2 + t * 2, t, catchOpts)); // bottom catch
+  tableBodies.push(Bodies.rectangle(-R - t, H / 2, t, H + R * 2 + t * 2, catchOpts)); // left catch
+  tableBodies.push(Bodies.rectangle(W + R + t, H / 2, t, H + R * 2 + t * 2, catchOpts)); // right catch
+
+  World.add(engine.world, [...tableBodies, ...pocketZones]);
+
+  return { engine, tableBodies, ballBodies, pocketZones };
+}
+
+export interface BallOptions {
+  id: number;
+  x: number;
+  y: number;
+  isCue?: boolean;
+}
+
+export function createBall(world: PhysicsWorld, opts: BallOptions): Matter.Body {
+  const { width: W, height: H } = TABLE;
+  void W;
+  void H;
+  const body = Bodies.circle(opts.x, opts.y, TABLE.ballRadius, {
+    restitution: PHYSICS.restitution,
+    friction: PHYSICS.friction,
+    frictionStatic: PHYSICS.frictionStatic,
+    frictionAir: PHYSICS.frictionAir,
+    density: PHYSICS.density,
+    sleepThreshold: PHYSICS.sleepThreshold,
+    label: opts.isCue ? `ball-cue` : `ball-${opts.id}`,
+    plugin: { ballId: opts.id, isCue: !!opts.isCue },
+  });
+  world.ballBodies.set(opts.id, body);
+  World.add(world.engine.world, body);
+  return body;
+}
+
+export function removeBall(world: PhysicsWorld, id: number): void {
+  const body = world.ballBodies.get(id);
+  if (body) {
+    World.remove(world.engine.world, body);
+    world.ballBodies.delete(id);
+  }
+}
+
+export function resetBall(world: PhysicsWorld, id: number, x: number, y: number): void {
+  const body = world.ballBodies.get(id);
+  if (body) {
+    Body.setPosition(body, { x, y });
+    Body.setVelocity(body, { x: 0, y: 0 });
+    Body.setAngularVelocity(body, 0);
+    Body.setStatic(body, false);
+    Sleeping.set(body, false);
+  }
+}
+
+export function shootBall(world: PhysicsWorld, id: number, vx: number, vy: number, spin = 0): void {
+  const body = world.ballBodies.get(id);
+  if (!body) return;
+  Body.setStatic(body, false);
+  Sleeping.set(body, false);
+  Body.setVelocity(body, { x: vx, y: vy });
+  Body.setAngularVelocity(body, spin);
+  body.isSleeping = false;
+}
+
+export function allBallsStopped(world: PhysicsWorld): boolean {
+  for (const body of world.ballBodies.values()) {
+    if (body.isSleeping) continue;
+    const v = body.velocity;
+    if (Math.hypot(v.x, v.y) > 0.05) return false;
+  }
+  return true;
+}
+
+export function stepPhysics(world: PhysicsWorld): void {
+  Engine.update(world.engine, 1000 / 60);
+}
+
+export function getBallPosition(world: PhysicsWorld, id: number): { x: number; y: number } | null {
+  const body = world.ballBodies.get(id);
+  if (!body) return null;
+  return { x: body.position.x, y: body.position.y };
+}
