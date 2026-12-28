@@ -1,6 +1,6 @@
 import Matter from 'matter-js';
 
-const { Engine, World, Bodies, Body, Sleeping } = Matter;
+const { Engine, World, Bodies, Body, Sleeping, Resolver } = Matter;
 
 // Table playing surface dimensions (2:1 ratio, regulation style)
 export const TABLE = {
@@ -50,6 +50,12 @@ export function createPhysicsWorld(): PhysicsWorld {
 
   // Global friction air for realistic rolling deceleration
   engine.gravity.scale = 0; // top-down view, no gravity
+
+  // Matter.js treats contacts slower than _restingThresh as "resting"
+  // contacts, which absorbs all velocity instead of bouncing — balls
+  // hitting cushions slowly stopped dead. Lower it so cushion hits
+  // rebound with restitution at any speed (verified by simulation).
+  (Resolver as unknown as { _restingThresh: number })._restingThresh = 0.1;
 
   const tableBodies: Matter.Body[] = [];
   const ballBodies = new Map<number, Matter.Body>();
