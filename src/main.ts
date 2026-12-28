@@ -1,4 +1,5 @@
 import './style.css';
+import Matter from 'matter-js';
 import {
   createPhysicsWorld,
   createBall,
@@ -26,6 +27,10 @@ import {
 import { PointerControls } from './ui/controls';
 import { createHud } from './ui/hud';
 import { createStore } from './ui/store';
+import { SoundManager } from './ui/sound';
+import { createControlPanel } from './ui/controlPanel';
+
+const { Events } = Matter;
 
 const app = document.getElementById('app')!;
 app.style.cssText = 'position:relative; display:flex; flex-direction:column; align-items:center; min-height:100vh; background:#0a0a0a;';
@@ -42,6 +47,7 @@ app.appendChild(canvas);
 let world: PhysicsWorld = createPhysicsWorld();
 let state: GameState = createInitialState();
 const controls = new PointerControls();
+const sound = new SoundManager();
 
 function setupBalls(): void {
   // Clear existing balls
@@ -63,7 +69,8 @@ function resetGame(): void {
   state.message = `${state.players[0].name} breaks!`;
   setupBalls();
   controls.resetSpin();
-  controls.resetPower();
+  panel.setPower(controls.power);
+  panel.setShootEnabled(true);
   hud.setMessage(state.message);
   hud.update(state);
 }
@@ -101,6 +108,15 @@ const store = createStore(
   },
 );
 
+const panel = createControlPanel(app, {
+  onShoot: () => shoot(),
+  onPower: (value) => controls.setPower(value),
+  onToggleMute: () => {
+    sound.setMuted(!sound.muted);
+    panel.setMuted(sound.muted);
+  },
+});
+
 // ---------- Menu overlay ----------
 let menuEl: HTMLElement | null = null;
 function showMenu(): void {
@@ -116,8 +132,9 @@ function showMenu(): void {
     <p style="opacity:0.8; max-width:400px;">Realistic 8-ball pool with physics, spin, power, a store, and turn-based multiplayer.</p>
     <button id="menu-play" style="background:#2a6a3a;color:#fff;border:none;border-radius:8px;padding:14px 40px;font-size:18px;font-weight:700;cursor:pointer;">Play</button>
     <p style="font-size:12px; opacity:0.5; max-width:360px;">
-      Controls: Drag near the cue ball to aim &amp; set power. Drag the red-dot widget to add spin.
-      Release to shoot. Mouse and touch supported.
+      Controls: Drag on the table to aim. Set power with the slider or mouse wheel.
+      Press Shoot (or Space) to strike. Drag the red-dot widget for spin.
+      Mouse and touch supported.
     </p>
   `;
   app.appendChild(menuEl);
@@ -134,6 +151,29 @@ let shotPocketed: number[] = [];
 let cuePocketedThisShot = false;
 let firstContactId: number | null = null;
 const pocketedThisShotSet = new Set<number>();
+let lastHitSound = 0;
+
+// Collision sounds: ball-ball clicks and rail thuds, scaled by impact speed
+Events.on(world.engine, 'collisionStart', (event) => {
+  if (state.phase !== 'shooting') return;
+  const now = performance.now();
+  if (now - lastHitSound < 40) return;
+  for (const pair of event.pairs) {
+    const a = pair.bodyA;
+    const b = pair.bodyB;
+    if (a.label === 'pocket' || b.label === 'pocket') continue;
+    const speed = Math.max(a.speed, b.speed);
+    if (speed < 0.5) continue;
+    const intensity = Math.min(1, speed / 15);
+    if (a.label.startsWith('ball') && b.label.startsWith('ball')) {
+      sound.playBallHit(intensity);
+    } else {
+      sound.playRailHit(intensity);
+    }
+    lastHitSound = now;
+    break;
+  }
+});
 
 // Pocket detection via distance check (simpler and more reliable than sensors for fast balls)
 function checkPockets(): void {
@@ -153,6 +193,7 @@ function checkPockets(): void {
           shotPocketed.push(id);
         }
         removeBall(world, id);
+        sound.playPocket();
         break;
       }
     }
@@ -188,6 +229,7 @@ function shoot(): void {
   const spin = controls.spinX * 0.3;
 
   shootBall(world, 0, vx, vy, spin);
+  sound.playShoot(controls.power);
 
   state.phase = 'shooting';
   shotActive = true;
@@ -195,7 +237,7 @@ function shoot(): void {
   cuePocketedThisShot = false;
   firstContactId = null;
   pocketedThisShotSet.clear();
-  controls.resetPower();
+  panel.setShootEnabled(false);
   hud.setMessage('');
 }
 
@@ -217,6 +259,7 @@ function resolveShot(): void {
       const winner = state.players[outcome.winner];
       const reward = awardWin(winner, state.winStreak);
       state.message = `${winner.name} wins! +${reward} coins`;
+      sound.playWin();
       break;
     }
     case 'lose': {
@@ -227,6 +270,7 @@ function resolveShot(): void {
       const reward = awardWin(winner, 0);
       awardLoss(loser);
       state.message = `${winner.name} wins! ${loser.name} pocketed the 8 ball early. +${reward} coins`;
+      sound.playLose();
       break;
     }
     case 'foul': {
@@ -250,6 +294,7 @@ function resolveShot(): void {
 
   state.shotNumber += 1;
   state.pocketedThisShot = [];
+  panel.setShootEnabled(state.phase === 'aiming');
   hud.setMessage(state.message);
   hud.update(state);
 
@@ -294,6 +339,7 @@ function pointerPos(e: PointerEvent): { x: number; y: number } {
 
 canvas.addEventListener('pointerdown', (e) => {
   if (state.phase !== 'aiming' || shotActive) return;
+  sound.ensureContext();
   const cue = world.ballBodies.get(0);
   if (!cue) return;
   const { x, y } = pointerPos(e);
@@ -313,11 +359,31 @@ canvas.addEventListener('pointermove', (e) => {
 canvas.addEventListener('pointerup', () => {
   if (state.phase !== 'aiming' || shotActive) return;
   controls.onPointerUp();
-  shoot();
 });
 
 canvas.addEventListener('pointercancel', () => {
   controls.onPointerUp();
+});
+
+// Mouse wheel adjusts power independently of aim
+canvas.addEventListener(
+  'wheel',
+  (e) => {
+    if (state.phase !== 'aiming' || shotActive) return;
+    e.preventDefault();
+    controls.onWheel(e.deltaY);
+    panel.setPower(controls.power);
+  },
+  { passive: false },
+);
+
+// Space bar shoots
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Space') {
+    e.preventDefault();
+    sound.ensureContext();
+    shoot();
+  }
 });
 
 // ---------- Render loop ----------
@@ -379,6 +445,7 @@ function loop(_now: number): void {
 // ---------- Boot ----------
 setupBalls();
 state.phase = 'menu';
+panel.setShootEnabled(false);
 hud.update(state);
 hud.setMessage('Press Play to start');
 showMenu();
