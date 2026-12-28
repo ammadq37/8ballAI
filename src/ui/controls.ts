@@ -1,38 +1,28 @@
 import { fromCanvas } from '../render/renderer';
 import { TABLE } from '../physics/engine';
 
-export interface AimInput {
-  angle: number;
-  power: number;
-  spinX: number;
-  spinY: number;
-}
-
-export type ControlMode = 'aim' | 'power' | 'spin' | 'idle';
+export type ControlMode = 'aim' | 'spin' | 'idle';
 
 /**
- * Pointer control state machine.
- * - Drag on/near cue ball to aim (angle from cue ball to pointer).
- * - Pull back further = more power (distance mapped to 0..1).
- * - Spin widget: tap/drag on the spin circle to set spin.
+ * Pointer control state machine. Aim and power are decoupled:
+ * - Drag anywhere on the table to aim (shot goes toward the pointer).
+ * - Power is set independently via setPower()/onWheel() (slider, mouse wheel).
+ * - Drag the spin widget (right of the cue ball) to add spin.
+ * Releasing the pointer does NOT shoot — shooting is a separate action.
  */
 export class PointerControls {
   mode: ControlMode = 'idle';
   angle = 0;
-  power = 0;
+  power = 0.5;
   spinX = 0;
   spinY = 0;
   private pointerId: number | null = null;
   private spinWidgetCenter: { x: number; y: number } | null = null;
 
   onPointerDown(x: number, y: number, cueBall: { x: number; y: number }, pointerId: number): boolean {
-    // Convert to table coords
     const t = fromCanvas(x, y);
-    const dx = t.x - cueBall.x;
-    const dy = t.y - cueBall.y;
-    const dist = Math.hypot(dx, dy);
 
-    // Check if pointer is on the spin widget (offset to the right of cue ball)
+    // Spin widget takes priority
     const widgetCenter = { x: cueBall.x + TABLE.ballRadius + 48, y: cueBall.y };
     const widgetDist = Math.hypot(t.x - widgetCenter.x, t.y - widgetCenter.y);
     if (widgetDist < 26) {
@@ -43,14 +33,10 @@ export class PointerControls {
       return true;
     }
 
-    // Otherwise start aiming if near cue ball
-    if (dist < TABLE.ballRadius * 6) {
-      this.mode = 'aim';
-      this.pointerId = pointerId;
-      this.updateAim(t.x, t.y, cueBall);
-      return true;
-    }
-    return false;
+    this.mode = 'aim';
+    this.pointerId = pointerId;
+    this.updateAim(t.x, t.y, cueBall);
+    return true;
   }
 
   onPointerMove(x: number, y: number, cueBall: { x: number; y: number }): void {
@@ -64,22 +50,25 @@ export class PointerControls {
   }
 
   onPointerUp(): void {
-    if (this.mode === 'aim' && this.power > 0.02) {
-      // Keep power set; shooting is triggered separately
-    }
     this.mode = 'idle';
     this.pointerId = null;
     this.spinWidgetCenter = null;
   }
 
+  /** Mouse wheel over the table adjusts power without affecting aim */
+  onWheel(deltaY: number): void {
+    this.setPower(this.power - deltaY * 0.001);
+  }
+
+  setPower(value: number): void {
+    this.power = Math.max(0, Math.min(1, value));
+  }
+
   private updateAim(px: number, py: number, cueBall: { x: number; y: number }): void {
     const dx = px - cueBall.x;
     const dy = py - cueBall.y;
-    // Cue shoots opposite to pointer direction (pull back and release)
-    this.angle = Math.atan2(-dy, -dx);
-    const dist = Math.hypot(dx, dy);
-    const maxDist = 160;
-    this.power = Math.max(0, Math.min(1, (dist - TABLE.ballRadius) / maxDist));
+    if (Math.hypot(dx, dy) < 4) return; // ignore jitter right on the ball
+    this.angle = Math.atan2(dy, dx);
   }
 
   private updateSpin(px: number, py: number): void {
@@ -99,9 +88,5 @@ export class PointerControls {
   resetSpin(): void {
     this.spinX = 0;
     this.spinY = 0;
-  }
-
-  resetPower(): void {
-    this.power = 0;
   }
 }

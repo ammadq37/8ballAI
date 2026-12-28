@@ -13,16 +13,16 @@ export const TABLE = {
 
 // Realistic pool ball physics constants
 export const PHYSICS = {
-  // Cloth friction: pool balls roll far. Low friction = long roll.
-  friction: 0.004,
+  // Cloth friction: low values let balls roll long distances
+  friction: 0.003,
   frictionStatic: 0.9,
   // Ball-ball restitution: pool balls are quite elastic
   restitution: 0.92,
   // Rail restitution: slightly less bouncy than ball-ball
   railRestitution: 0.7,
   density: 0.001,
-  // Linear damping simulates cloth drag on rolling balls
-  frictionAir: 0.004,
+  // Linear damping simulates cloth drag on rolling balls (kept low for long rolls)
+  frictionAir: 0.003,
   // Sleep threshold: let balls come to rest
   sleepThreshold: 60,
 };
