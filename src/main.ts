@@ -78,17 +78,27 @@ function setupBalls(): void {
   }
 }
 
+// ---------- Turn flow ----------
+const TURN_DELAY_MS = 1000;
+let turnReadyAt = 0;
+
+/** Brief pause before the next player can take a shot. */
+function beginTurn(): void {
+  state.phase = 'waiting';
+  turnReadyAt = performance.now() + TURN_DELAY_MS;
+  panel.setShootEnabled(false);
+}
+
 function resetGame(): void {
   state = createInitialState();
-  state.phase = 'aiming';
   state.message = `${state.players[0].name} breaks!`;
   setupBalls();
   controls.resetSpin();
   clearSpin(shotSpin);
   panel.setPower(controls.power);
-  panel.setShootEnabled(true);
   hud.setMessage(state.message);
   hud.update(state);
+  beginTurn();
 }
 
 // ---------- UI ----------
@@ -117,6 +127,7 @@ const store = createStore(
       showMenu();
     } else {
       state.phase = 'aiming';
+      panel.setShootEnabled(true);
     }
   },
   () => {
@@ -271,7 +282,7 @@ function shoot(): void {
   if (state.phase !== 'aiming') return;
   if (controls.power < 0.02) return;
 
-  const maxSpeed = 18; // top shot speed — kept low for a slow, controllable pace
+  const maxSpeed = 14; // top shot speed — kept low for a slow, controllable pace
   const speed = controls.power * maxSpeed;
   const vx = Math.cos(controls.angle) * speed;
   const vy = Math.sin(controls.angle) * speed;
@@ -333,18 +344,18 @@ function resolveShot(): void {
     case 'foul': {
       state.currentPlayer = otherPlayer(state.currentPlayer);
       state.message = `${outcome.reason}. Ball in hand for ${state.players[state.currentPlayer].name}.`;
-      state.phase = 'aiming';
+      beginTurn();
       break;
     }
     case 'continue': {
       state.message = `${state.players[state.currentPlayer].name} pockets a ball — shoot again!`;
-      state.phase = 'aiming';
+      beginTurn();
       break;
     }
     case 'switch': {
       state.currentPlayer = otherPlayer(state.currentPlayer);
       state.message = `${state.players[state.currentPlayer].name}'s turn.`;
-      state.phase = 'aiming';
+      beginTurn();
       break;
     }
   }
@@ -486,6 +497,10 @@ function render(): void {
 }
 
 function loop(_now: number): void {
+  if (state.phase === 'waiting' && _now >= turnReadyAt) {
+    state.phase = 'aiming';
+    panel.setShootEnabled(true);
+  }
   if (state.phase === 'shooting' || shotActive) {
     // Capture pre-step velocities for spin effects (actual velocity from
     // the position delta, which includes the previous step's impulses)

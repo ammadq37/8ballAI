@@ -13,6 +13,7 @@ export interface Player {
 
 export type Phase =
   | 'aiming'
+  | 'waiting'
   | 'shooting'
   | 'resolving'
   | 'gameover'
