@@ -7,6 +7,8 @@ import {
   shootBall,
   allBallsStopped,
   stepPhysics,
+  applyClothDrag,
+  settleBalls,
   TABLE,
   type PhysicsWorld,
 } from './physics/engine';
@@ -212,7 +214,9 @@ Events.on(world.engine, 'collisionStart', (event) => {
   }
 });
 
-// Pocket detection via distance check (simpler and more reliable than sensors for fast balls)
+// Pocket detection via distance check (simpler and more reliable than sensors for fast balls).
+// Balls that end up beyond the rails (e.g. squeezed past a pocket sensor)
+// count as pocketed too, so they can never get stuck backstage.
 function checkPockets(): void {
   const pockets = [
     { x: 0, y: 0 }, { x: TABLE.width, y: 0 }, { x: 0, y: TABLE.height }, { x: TABLE.width, y: TABLE.height },
@@ -220,19 +224,27 @@ function checkPockets(): void {
   ];
   for (const [id, body] of world.ballBodies.entries()) {
     const pos = body.position;
-    for (const pk of pockets) {
-      const d = Math.hypot(pos.x - pk.x, pos.y - pk.y);
-      if (d < TABLE.pocketRadius * 0.8) {
-        if (id === 0) {
-          cuePocketedThisShot = true;
-        } else if (!pocketedThisShotSet.has(id)) {
-          pocketedThisShotSet.add(id);
-          shotPocketed.push(id);
+    const outOfBounds =
+      pos.x < -TABLE.rail || pos.x > TABLE.width + TABLE.rail ||
+      pos.y < -TABLE.rail || pos.y > TABLE.height + TABLE.rail;
+    let pocketed = outOfBounds;
+    if (!pocketed) {
+      for (const pk of pockets) {
+        if (Math.hypot(pos.x - pk.x, pos.y - pk.y) < TABLE.pocketRadius * 0.8) {
+          pocketed = true;
+          break;
         }
-        removeBall(world, id);
-        sound.playPocket();
-        break;
       }
+    }
+    if (pocketed) {
+      if (id === 0) {
+        cuePocketedThisShot = true;
+      } else if (!pocketedThisShotSet.has(id)) {
+        pocketedThisShotSet.add(id);
+        shotPocketed.push(id);
+      }
+      removeBall(world, id);
+      sound.playPocket();
     }
   }
 }
@@ -285,6 +297,7 @@ function shoot(): void {
 // ---------- Shot resolution ----------
 function resolveShot(): void {
   shotActive = false;
+  settleBalls(world);
   clearSpin(shotSpin);
   pendingRailContact = null;
   const outcome = evaluateShot(state, shotPocketed, cuePocketedThisShot, firstContactId);
@@ -480,6 +493,7 @@ function loop(_now: number): void {
     }
     // Fixed timestep physics
     stepPhysics(world);
+    applyClothDrag(world);
     // Spin effects, applied after the step using pre-impact velocity
     if (pendingRailContact) {
       const cue = world.ballBodies.get(0);

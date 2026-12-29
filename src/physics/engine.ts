@@ -28,10 +28,10 @@ export const PHYSICS = {
   // Cushions absorb more than balls: controlled rebound, not bouncy
   railRestitution: 0.75,
   density: 0.001,
-  // Linear damping simulates cloth drag on rolling balls (kept low for long rolls)
-  frictionAir: 0.003,
-  // Sleep threshold: let balls come to rest
-  sleepThreshold: 60,
+  // Cloth drag is constant deceleration (applyClothDrag), not exponential
+  // damping: hard shots roll far, soft shots stop quickly, and balls slow
+  // smoothly to a full stop instead of freezing.
+  clothDecel: 0.04,
 };
 
 export interface PhysicsWorld {
@@ -159,9 +159,12 @@ export function createBall(world: PhysicsWorld, opts: BallOptions): Matter.Body 
     restitution: PHYSICS.restitution,
     friction: PHYSICS.ballFriction,
     frictionStatic: PHYSICS.frictionStatic,
-    frictionAir: PHYSICS.frictionAir,
+    // No exponential damping and no sleeping: Matter.js sleeping instantly
+    // zeroes velocity, which made rolling balls freeze abruptly. Cloth drag
+    // (applyClothDrag) brings balls smoothly to a full stop instead.
+    frictionAir: 0,
     density: PHYSICS.density,
-    sleepThreshold: PHYSICS.sleepThreshold,
+    sleepThreshold: 0,
     label: opts.isCue ? `ball-cue` : `ball-${opts.id}`,
     plugin: { ballId: opts.id, isCue: !!opts.isCue },
   });
@@ -209,6 +212,37 @@ export function allBallsStopped(world: PhysicsWorld): boolean {
 
 export function stepPhysics(world: PhysicsWorld): void {
   Engine.update(world.engine, 1000 / 60);
+}
+
+/**
+ * Constant deceleration simulating cloth rolling resistance. Balls slow
+ * smoothly to an exact full stop — hard shots roll far, soft shots stop
+ * quickly — and never freeze abruptly.
+ */
+export function applyClothDrag(world: PhysicsWorld): void {
+  const decel = PHYSICS.clothDecel;
+  for (const body of world.ballBodies.values()) {
+    const speed = Math.hypot(body.velocity.x, body.velocity.y);
+    if (speed === 0) continue;
+    if (speed <= decel) {
+      Body.setVelocity(body, { x: 0, y: 0 });
+      Body.setAngularVelocity(body, 0);
+      continue;
+    }
+    const scale = (speed - decel) / speed;
+    Body.setVelocity(body, { x: body.velocity.x * scale, y: body.velocity.y * scale });
+    Body.setAngularVelocity(body, body.angularVelocity * scale);
+  }
+}
+
+/** Zero out residual motion of settled balls when a shot resolves. */
+export function settleBalls(world: PhysicsWorld): void {
+  for (const body of world.ballBodies.values()) {
+    if (Math.hypot(body.velocity.x, body.velocity.y) < 0.5) {
+      Body.setVelocity(body, { x: 0, y: 0 });
+      Body.setAngularVelocity(body, 0);
+    }
+  }
 }
 
 export function getBallPosition(world: PhysicsWorld, id: number): { x: number; y: number } | null {
