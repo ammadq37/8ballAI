@@ -188,13 +188,12 @@ export function resetBall(world: PhysicsWorld, id: number, x: number, y: number)
   }
 }
 
-export function shootBall(world: PhysicsWorld, id: number, vx: number, vy: number, spin = 0): void {
+export function shootBall(world: PhysicsWorld, id: number, vx: number, vy: number): void {
   const body = world.ballBodies.get(id);
   if (!body) return;
   Body.setStatic(body, false);
   Sleeping.set(body, false);
   Body.setVelocity(body, { x: vx, y: vy });
-  Body.setAngularVelocity(body, spin);
   body.isSleeping = false;
 }
 

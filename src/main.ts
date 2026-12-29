@@ -11,6 +11,14 @@ import {
   type PhysicsWorld,
 } from './physics/engine';
 import { rackPositions, cueBallStart } from './physics/balls';
+import {
+  createSpinState,
+  setSpin,
+  clearSpin,
+  applySpinOnBallContact,
+  applySpinOnRailContact,
+  type RailContact,
+} from './physics/spin';
 import { createInitialState, otherPlayer, type GameState } from './game/state';
 import { evaluateShot } from './game/rules';
 import { awardWin, awardLoss } from './game/economy';
@@ -48,6 +56,8 @@ let world: PhysicsWorld = createPhysicsWorld();
 let state: GameState = createInitialState();
 const controls = new PointerControls();
 const sound = new SoundManager();
+const shotSpin = createSpinState();
+let pendingRailContact: RailContact | null = null;
 
 function setupBalls(): void {
   // Clear existing balls
@@ -69,6 +79,7 @@ function resetGame(): void {
   state.message = `${state.players[0].name} breaks!`;
   setupBalls();
   controls.resetSpin();
+  clearSpin(shotSpin);
   panel.setPower(controls.power);
   panel.setShootEnabled(true);
   hud.setMessage(state.message);
@@ -153,9 +164,33 @@ let firstContactId: number | null = null;
 const pocketedThisShotSet = new Set<number>();
 let lastHitSound = 0;
 
-// Collision sounds: ball-ball clicks and rail thuds, scaled by impact speed
+// Collision sounds + cushion contact capture for spin
 Events.on(world.engine, 'collisionStart', (event) => {
   if (state.phase !== 'shooting') return;
+
+  // Record cue-ball cushion contacts so side spin can kick off the rail
+  const cueBody = world.ballBodies.get(0);
+  if (cueBody) {
+    for (const pair of event.pairs) {
+      const a = pair.bodyA;
+      const b = pair.bodyB;
+      const other = a === cueBody ? b : b === cueBody ? a : null;
+      if (other && other.label === 'rail') {
+        let nx = pair.collision.normal.x;
+        let ny = pair.collision.normal.y;
+        // Ensure the normal points from the cushion toward the cue ball
+        if (nx * (cueBody.position.x - other.position.x) + ny * (cueBody.position.y - other.position.y) < 0) {
+          nx = -nx;
+          ny = -ny;
+        }
+        pendingRailContact = {
+          normal: { x: nx, y: ny },
+          speed: Math.hypot(cueBody.velocity.x, cueBody.velocity.y),
+        };
+      }
+    }
+  }
+
   const now = performance.now();
   if (now - lastHitSound < 40) return;
   for (const pair of event.pairs) {
@@ -225,10 +260,9 @@ function shoot(): void {
   const speed = controls.power * maxSpeed;
   const vx = Math.cos(controls.angle) * speed;
   const vy = Math.sin(controls.angle) * speed;
-  // Side spin -> angular velocity; top/back spin -> slight velocity tweak (simplified)
-  const spin = controls.spinX * 0.3;
 
-  shootBall(world, 0, vx, vy, spin);
+  setSpin(shotSpin, controls.spinX, controls.spinY);
+  shootBall(world, 0, vx, vy);
   sound.playShoot(controls.power);
 
   state.phase = 'shooting';
@@ -244,6 +278,8 @@ function shoot(): void {
 // ---------- Shot resolution ----------
 function resolveShot(): void {
   shotActive = false;
+  clearSpin(shotSpin);
+  pendingRailContact = null;
   const outcome = evaluateShot(state, shotPocketed, cuePocketedThisShot, firstContactId);
 
   // Handle cue ball pocketed -> respot or ball in hand (simplified: respot at start)
@@ -429,8 +465,19 @@ function render(): void {
 
 function loop(_now: number): void {
   if (state.phase === 'shooting' || shotActive) {
+    const cueBefore = world.ballBodies.get(0);
+    const preVelocity = cueBefore
+      ? { x: cueBefore.velocity.x, y: cueBefore.velocity.y }
+      : null;
     // Fixed timestep physics
     stepPhysics(world);
+    // Spin effects, applied after the step using pre-impact velocity
+    if (pendingRailContact) {
+      const cue = world.ballBodies.get(0);
+      if (cue) applySpinOnRailContact(cue, pendingRailContact, shotSpin);
+      pendingRailContact = null;
+    }
+    applySpinOnBallContact(world, shotSpin, preVelocity);
     detectFirstContact();
     checkPockets();
     if (allBallsStopped(world)) {
