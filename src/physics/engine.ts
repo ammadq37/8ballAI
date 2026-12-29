@@ -32,8 +32,8 @@ export const PHYSICS = {
   // scales collision impulses instead of erasing them.
   frictionAir: 0.003,
   // Constant cloth deceleration (applyClothDrag) brings balls smoothly to
-  // an exact full stop; hard shots roll far, soft shots stop quickly.
-  clothDecel: 0.02,
+  // an exact full stop; low values let balls roll long distances.
+  clothDecel: 0.01,
 };
 
 export interface PhysicsWorld {
