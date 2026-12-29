@@ -1,5 +1,6 @@
 import { TABLE } from '../physics/engine';
 import { ballDef } from '../physics/balls';
+import { predictShot } from './aim';
 import type { ClothDesign, CueDesign } from '../data/cosmetics';
 
 export interface RenderState {
@@ -280,16 +281,53 @@ export function renderCue(ctx: CanvasRenderingContext2D, state: RenderState): vo
   ctx.arc(tipX, tipY, 3.5, 0, Math.PI * 2);
   ctx.fill();
 
-  // Aim guide line (dashed) showing direction
+  // Aim guide line (dashed) showing direction — extended, and shortened to
+  // the contact point when an object ball is in the path
+  const balls = [...state.ballPositions.entries()].map(([id, p]) => ({ id, x: p.x, y: p.y }));
+  const prediction = predictShot(state.cueBallPos.x, state.cueBallPos.y, angle, balls);
+  const aimLength = prediction ? prediction.hitDist : 700;
+
   ctx.save();
   ctx.strokeStyle = `rgba(255,255,255,${0.15 + power * 0.25})`;
   ctx.lineWidth = 1.5;
   ctx.setLineDash([6, 6]);
   ctx.beginPath();
   ctx.moveTo(c.x + Math.cos(angle) * (R + 4), c.y + Math.sin(angle) * (R + 4));
-  ctx.lineTo(c.x + Math.cos(angle) * 400, c.y + Math.sin(angle) * 400);
+  ctx.lineTo(c.x + Math.cos(angle) * aimLength, c.y + Math.sin(angle) * aimLength);
   ctx.stroke();
   ctx.restore();
+
+  // Shot prediction: where the struck ball and the cue ball will go
+  if (prediction) {
+    const contact = toCanvas(prediction.contactX, prediction.contactY);
+    const hitBall = balls.find((b) => b.id === prediction.hitId);
+    if (hitBall) {
+      const obj = toCanvas(hitBall.x, hitBall.y);
+      // Object ball direction (line of centers at contact)
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,215,0,0.85)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(obj.x + prediction.objectDirX * R, obj.y + prediction.objectDirY * R);
+      ctx.lineTo(obj.x + prediction.objectDirX * (R + 90), obj.y + prediction.objectDirY * (R + 90));
+      ctx.stroke();
+      ctx.restore();
+    }
+    // Ghost cue ball at contact + cue ball deflection direction (tangent)
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(contact.x, contact.y, R, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(102,170,255,0.85)';
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(contact.x + prediction.cueDirX * R, contact.y + prediction.cueDirY * R);
+    ctx.lineTo(contact.x + prediction.cueDirX * (R + 90), contact.y + prediction.cueDirY * (R + 90));
+    ctx.stroke();
+    ctx.restore();
+  }
 
   // Power indicator arc around cue ball
   if (power > 0.01) {
