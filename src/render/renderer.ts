@@ -12,7 +12,7 @@ export interface RenderState {
   spinY: number; // -1..1 (top/back spin)
   showCue: boolean;
   ballInHand: boolean;
-  ballPositions: Map<number, { x: number; y: number }>;
+  ballPositions: Map<number, { x: number; y: number; angle: number }>;
   pocketedIds: Set<number>;
 }
 
@@ -129,64 +129,73 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   ctx.closePath();
 }
 
-export function renderBall(ctx: CanvasRenderingContext2D, id: number, x: number, y: number): void {
+export function renderBall(ctx: CanvasRenderingContext2D, id: number, x: number, y: number, angle = 0): void {
   const def = ballDef(id);
   const c = toCanvas(x, y);
   const R = TABLE.ballRadius;
 
-  // Shadow
+  // Shadow (does not rotate with the ball)
   ctx.fillStyle = 'rgba(0,0,0,0.35)';
   ctx.beginPath();
   ctx.ellipse(c.x + 2, c.y + 3, R, R * 0.9, 0, 0, Math.PI * 2);
   ctx.fill();
 
+  // Ball body rotates by its physical angle so spin is visible
+  ctx.save();
+  ctx.translate(c.x, c.y);
+  ctx.rotate(angle);
+
   if (id === 0) {
-    // Cue ball - white with subtle shading
-    const grad = ctx.createRadialGradient(c.x - R * 0.3, c.y - R * 0.3, R * 0.1, c.x, c.y, R);
+    // Cue ball - white with subtle shading and a red dot so spin is visible
+    const grad = ctx.createRadialGradient(-R * 0.3, -R * 0.3, R * 0.1, 0, 0, R);
     grad.addColorStop(0, '#ffffff');
     grad.addColorStop(0.7, '#e8e8e8');
     grad.addColorStop(1, '#c8c8c8');
     ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.arc(c.x, c.y, R, 0, Math.PI * 2);
+    ctx.arc(0, 0, R, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#c83232';
+    ctx.beginPath();
+    ctx.arc(R * 0.45, 0, R * 0.18, 0, Math.PI * 2);
     ctx.fill();
   } else if (def.stripe) {
     // Stripe ball: white base with colored stripe band
     ctx.fillStyle = '#f8f8f8';
     ctx.beginPath();
-    ctx.arc(c.x, c.y, R, 0, Math.PI * 2);
+    ctx.arc(0, 0, R, 0, Math.PI * 2);
     ctx.fill();
     // Stripe band
     ctx.save();
     ctx.beginPath();
-    ctx.arc(c.x, c.y, R, 0, Math.PI * 2);
+    ctx.arc(0, 0, R, 0, Math.PI * 2);
     ctx.clip();
     ctx.fillStyle = def.color;
-    ctx.fillRect(c.x - R, c.y - R * 0.45, R * 2, R * 0.9);
+    ctx.fillRect(-R, -R * 0.45, R * 2, R * 0.9);
     ctx.restore();
     // Outline
     ctx.strokeStyle = 'rgba(0,0,0,0.3)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.arc(c.x, c.y, R, 0, Math.PI * 2);
+    ctx.arc(0, 0, R, 0, Math.PI * 2);
     ctx.stroke();
   } else {
     // Solid ball
-    const grad = ctx.createRadialGradient(c.x - R * 0.3, c.y - R * 0.3, R * 0.1, c.x, c.y, R);
+    const grad = ctx.createRadialGradient(-R * 0.3, -R * 0.3, R * 0.1, 0, 0, R);
     grad.addColorStop(0, shadeColor(def.color, 60));
     grad.addColorStop(0.6, def.color);
     grad.addColorStop(1, shadeColor(def.color, -50));
     ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.arc(c.x, c.y, R, 0, Math.PI * 2);
+    ctx.arc(0, 0, R, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Number circle
+  // Number circle (rotates with the ball)
   if (id !== 0) {
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.arc(c.x, c.y, R * 0.42, 0, Math.PI * 2);
+    ctx.arc(0, 0, R * 0.42, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = 'rgba(0,0,0,0.2)';
     ctx.lineWidth = 1;
@@ -195,10 +204,12 @@ export function renderBall(ctx: CanvasRenderingContext2D, id: number, x: number,
     ctx.font = `bold ${Math.floor(R * 0.55)}px system-ui, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(String(id), c.x, c.y + 0.5);
+    ctx.fillText(String(id), 0, 0.5);
   }
 
-  // Specular highlight
+  ctx.restore();
+
+  // Specular highlight stays fixed — the light source does not rotate
   ctx.fillStyle = 'rgba(255,255,255,0.5)';
   ctx.beginPath();
   ctx.ellipse(c.x - R * 0.35, c.y - R * 0.35, R * 0.22, R * 0.15, -0.5, 0, Math.PI * 2);

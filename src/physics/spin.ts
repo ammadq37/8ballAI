@@ -96,6 +96,70 @@ export function applySpinOnBallContact(
 }
 
 /**
+ * Gives struck object balls a visible spin based on the tangential component
+ * of the impact: off-center hits impart spin, center hits impart none.
+ * Call after each physics step with all balls' pre-step velocities.
+ * The cue ball is excluded — its spin comes from the spin widget and rolling.
+ */
+export function applyImpactSpin(
+  world: PhysicsWorld,
+  preVelocities: Map<number, { x: number; y: number }>,
+): void {
+  const balls = [...world.ballBodies.entries()];
+  for (let i = 0; i < balls.length; i++) {
+    for (let j = i + 1; j < balls.length; j++) {
+      const [idA, a] = balls[i];
+      const [idB, b] = balls[j];
+      const dx = b.position.x - a.position.x;
+      const dy = b.position.y - a.position.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > TABLE.ballRadius * 2 + 3 || dist < 0.001) continue;
+      const nx = dx / dist;
+      const ny = dy / dist;
+      // Tangent to the line of centers
+      const tx = -ny;
+      const ty = nx;
+      applyOne(idB, b, preVelocities.get(idA), tx, ty);
+      applyOne(idA, a, preVelocities.get(idB), -tx, -ty);
+    }
+  }
+}
+
+function applyOne(
+  targetId: number,
+  target: Matter.Body,
+  strikerPreVelocity: { x: number; y: number } | undefined,
+  tx: number,
+  ty: number,
+): void {
+  if (targetId === 0 || !strikerPreVelocity) return;
+  const tangentSpeed = strikerPreVelocity.x * tx + strikerPreVelocity.y * ty;
+  if (Math.abs(tangentSpeed) < 0.5) return; // center hit -> no spin
+  if (Math.abs(target.angularVelocity) > 0.3) return; // preserve stronger spin
+  wake(target);
+  Body.setAngularVelocity(target, tangentSpeed * 0.08);
+}
+
+/**
+ * Keeps balls visibly rotating as they roll: ensures moving balls have at
+ * least a gentle angular velocity, while preserving stronger spin generated
+ * by impacts and side spin. Matter.js integrates body.angle from this, and
+ * the renderer rotates each ball by it.
+ */
+export function applyRollingRotation(world: PhysicsWorld): void {
+  for (const body of world.ballBodies.values()) {
+    const speed = Math.hypot(body.velocity.x, body.velocity.y);
+    if (speed < 0.3) continue;
+    const target = (speed / TABLE.ballRadius) * 0.5;
+    const current = body.angularVelocity;
+    if (Math.abs(current) < target * 0.5) {
+      const sign = current === 0 ? 1 : Math.sign(current);
+      Body.setAngularVelocity(body, sign * target);
+    }
+  }
+}
+
+/**
  * Call after a physics step in which the cue ball hit a cushion.
  * Side spin kicks the cue ball sideways off the cushion, changing the
  * rebound angle. Top/back spin is unaffected by cushions.
