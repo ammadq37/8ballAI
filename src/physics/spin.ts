@@ -1,5 +1,5 @@
 import Matter from 'matter-js';
-import { TABLE, type PhysicsWorld } from './engine';
+import { TABLE, actualVelocity, actualAngularVelocity, type PhysicsWorld } from './engine';
 
 const { Body, Sleeping } = Matter;
 
@@ -67,26 +67,30 @@ export function applySpinOnBallContact(
 
     if (spin.x !== 0) {
       // Tangent to the line of centers; object ball kicked one way,
-      // cue ball counter-deflected the other way
+      // cue ball counter-deflected the other way. Read actual velocity
+      // (position delta) so the collision impulse is preserved.
       const kick = spin.x * impactSpeed * 0.4;
+      const bodyVel = actualVelocity(body);
       wake(body);
       Body.setVelocity(body, {
-        x: body.velocity.x - ny * kick,
-        y: body.velocity.y + nx * kick,
+        x: bodyVel.x - ny * kick,
+        y: bodyVel.y + nx * kick,
       });
+      const cueVel = actualVelocity(cue);
       wake(cue);
       Body.setVelocity(cue, {
-        x: cue.velocity.x + ny * kick * 0.4,
-        y: cue.velocity.y - nx * kick * 0.4,
+        x: cueVel.x + ny * kick * 0.4,
+        y: cueVel.y - nx * kick * 0.4,
       });
     }
 
     if (spin.y !== 0) {
       const kick = spin.y * impactSpeed * 0.6;
+      const cueVel = actualVelocity(cue);
       wake(cue);
       Body.setVelocity(cue, {
-        x: cue.velocity.x + (preVelocity.x / impactSpeed) * kick,
-        y: cue.velocity.y + (preVelocity.y / impactSpeed) * kick,
+        x: cueVel.x + (preVelocity.x / impactSpeed) * kick,
+        y: cueVel.y + (preVelocity.y / impactSpeed) * kick,
       });
     }
 
@@ -135,7 +139,7 @@ function applyOne(
   if (targetId === 0 || !strikerPreVelocity) return;
   const tangentSpeed = strikerPreVelocity.x * tx + strikerPreVelocity.y * ty;
   if (Math.abs(tangentSpeed) < 0.5) return; // center hit -> no spin
-  if (Math.abs(target.angularVelocity) > 0.3) return; // preserve stronger spin
+  if (Math.abs(target.angularVelocity) > 0.3 || Math.abs(actualAngularVelocity(target)) > 0.3) return; // preserve stronger spin
   wake(target);
   Body.setAngularVelocity(target, tangentSpeed * 0.08);
 }
@@ -148,10 +152,11 @@ function applyOne(
  */
 export function applyRollingRotation(world: PhysicsWorld): void {
   for (const body of world.ballBodies.values()) {
-    const speed = Math.hypot(body.velocity.x, body.velocity.y);
+    const v = actualVelocity(body);
+    const speed = Math.hypot(v.x, v.y);
     if (speed < 0.3) continue;
     const target = (speed / TABLE.ballRadius) * 0.5;
-    const current = body.angularVelocity;
+    const current = actualAngularVelocity(body);
     if (Math.abs(current) < target * 0.5) {
       const sign = current === 0 ? 1 : Math.sign(current);
       Body.setAngularVelocity(body, sign * target);
@@ -171,10 +176,11 @@ export function applySpinOnRailContact(
 ): void {
   if (spin.x === 0 || contact.speed < 0.5) return;
   const kick = spin.x * contact.speed * 0.35;
+  const v = actualVelocity(cue);
   wake(cue);
   Body.setVelocity(cue, {
-    x: cue.velocity.x - contact.normal.y * kick,
-    y: cue.velocity.y + contact.normal.x * kick,
+    x: v.x - contact.normal.y * kick,
+    y: v.y + contact.normal.x * kick,
   });
   spin.x = 0; // side spin consumed by the cushion; top/back spin remains
 }

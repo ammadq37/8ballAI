@@ -9,6 +9,7 @@ import {
   stepPhysics,
   applyClothDrag,
   settleBalls,
+  actualVelocity,
   TABLE,
   type PhysicsWorld,
 } from './physics/engine';
@@ -486,10 +487,11 @@ function render(): void {
 
 function loop(_now: number): void {
   if (state.phase === 'shooting' || shotActive) {
-    // Capture pre-step velocities for spin effects
+    // Capture pre-step velocities for spin effects (actual velocity from
+    // the position delta, which includes the previous step's impulses)
     const preVelocities = new Map<number, { x: number; y: number }>();
     for (const [id, body] of world.ballBodies.entries()) {
-      preVelocities.set(id, { x: body.velocity.x, y: body.velocity.y });
+      preVelocities.set(id, actualVelocity(body));
     }
     // Fixed timestep physics
     stepPhysics(world);
