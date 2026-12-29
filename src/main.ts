@@ -17,6 +17,8 @@ import {
   clearSpin,
   applySpinOnBallContact,
   applySpinOnRailContact,
+  applyImpactSpin,
+  applyRollingRotation,
   type RailContact,
 } from './physics/spin';
 import { createInitialState, otherPlayer, type GameState } from './game/state';
@@ -38,7 +40,7 @@ import { createStore } from './ui/store';
 import { SoundManager } from './ui/sound';
 import { createControlPanel } from './ui/controlPanel';
 
-const { Events } = Matter;
+const { Events, Body } = Matter;
 
 const app = document.getElementById('app')!;
 app.style.cssText = 'position:relative; display:flex; flex-direction:column; align-items:center; min-height:100vh; background:#0a0a0a;';
@@ -263,6 +265,11 @@ function shoot(): void {
 
   setSpin(shotSpin, controls.spinX, controls.spinY);
   shootBall(world, 0, vx, vy);
+  // Side spin makes the cue ball visibly rotate when struck
+  const cueBody = world.ballBodies.get(0);
+  if (cueBody && controls.spinX !== 0) {
+    Body.setAngularVelocity(cueBody, controls.spinX * 0.5);
+  }
   sound.playShoot(controls.power);
 
   state.phase = 'shooting';
@@ -426,9 +433,9 @@ window.addEventListener('keydown', (e) => {
 function currentRenderState(): RenderState {
   const cue = world.ballBodies.get(0);
   const cuePos = cue ? { x: cue.position.x, y: cue.position.y } : cueBallStart();
-  const ballPositions = new Map<number, { x: number; y: number }>();
+  const ballPositions = new Map<number, { x: number; y: number; angle: number }>();
   for (const [id, body] of world.ballBodies.entries()) {
-    ballPositions.set(id, { x: body.position.x, y: body.position.y });
+    ballPositions.set(id, { x: body.position.x, y: body.position.y, angle: body.angle });
   }
   const player = state.players[state.currentPlayer];
   return {
@@ -453,11 +460,12 @@ function render(): void {
   // Draw balls (skip cue ball, drawn with cue)
   for (const [id, pos] of rs.ballPositions.entries()) {
     if (id === 0) continue;
-    renderBall(ctx, id, pos.x, pos.y);
+    renderBall(ctx, id, pos.x, pos.y, pos.angle);
   }
   // Cue ball
-  if (rs.ballPositions.has(0)) {
-    renderBall(ctx, 0, rs.cueBallPos.x, rs.cueBallPos.y);
+  const cuePos = rs.ballPositions.get(0);
+  if (cuePos) {
+    renderBall(ctx, 0, rs.cueBallPos.x, rs.cueBallPos.y, cuePos.angle);
   }
   renderCue(ctx, rs);
   renderSpinWidget(ctx, rs.cueBallPos, rs.spinX, rs.spinY, state.phase === 'aiming' && !shotActive);
@@ -465,10 +473,11 @@ function render(): void {
 
 function loop(_now: number): void {
   if (state.phase === 'shooting' || shotActive) {
-    const cueBefore = world.ballBodies.get(0);
-    const preVelocity = cueBefore
-      ? { x: cueBefore.velocity.x, y: cueBefore.velocity.y }
-      : null;
+    // Capture pre-step velocities for spin effects
+    const preVelocities = new Map<number, { x: number; y: number }>();
+    for (const [id, body] of world.ballBodies.entries()) {
+      preVelocities.set(id, { x: body.velocity.x, y: body.velocity.y });
+    }
     // Fixed timestep physics
     stepPhysics(world);
     // Spin effects, applied after the step using pre-impact velocity
@@ -477,7 +486,9 @@ function loop(_now: number): void {
       if (cue) applySpinOnRailContact(cue, pendingRailContact, shotSpin);
       pendingRailContact = null;
     }
-    applySpinOnBallContact(world, shotSpin, preVelocity);
+    applySpinOnBallContact(world, shotSpin, preVelocities.get(0) ?? null);
+    applyImpactSpin(world, preVelocities);
+    applyRollingRotation(world);
     detectFirstContact();
     checkPockets();
     if (allBallsStopped(world)) {
