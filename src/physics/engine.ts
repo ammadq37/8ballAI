@@ -28,10 +28,12 @@ export const PHYSICS = {
   // Cushions absorb more than balls: controlled rebound, not bouncy
   railRestitution: 0.75,
   density: 0.001,
-  // Cloth drag is constant deceleration (applyClothDrag), not exponential
-  // damping: hard shots roll far, soft shots stop quickly, and balls slow
-  // smoothly to a full stop instead of freezing.
-  clothDecel: 0.04,
+  // Exponential air drag, applied during integration (Body.update) so it
+  // scales collision impulses instead of erasing them.
+  frictionAir: 0.003,
+  // Constant cloth deceleration (applyClothDrag) brings balls smoothly to
+  // an exact full stop; hard shots roll far, soft shots stop quickly.
+  clothDecel: 0.02,
 };
 
 export interface PhysicsWorld {
@@ -159,10 +161,9 @@ export function createBall(world: PhysicsWorld, opts: BallOptions): Matter.Body 
     restitution: PHYSICS.restitution,
     friction: PHYSICS.ballFriction,
     frictionStatic: PHYSICS.frictionStatic,
-    // No exponential damping and no sleeping: Matter.js sleeping instantly
-    // zeroes velocity, which made rolling balls freeze abruptly. Cloth drag
-    // (applyClothDrag) brings balls smoothly to a full stop instead.
-    frictionAir: 0,
+    // No sleeping: Matter.js sleeping instantly zeroes velocity, which made
+    // rolling balls freeze abruptly. Drag brings balls smoothly to a stop.
+    frictionAir: PHYSICS.frictionAir,
     density: PHYSICS.density,
     sleepThreshold: 0,
     label: opts.isCue ? `ball-cue` : `ball-${opts.id}`,
@@ -215,6 +216,23 @@ export function stepPhysics(world: PhysicsWorld): void {
 }
 
 /**
+ * Actual velocity from the Verlet position delta. body.velocity is stale
+ * once the collision solver has run (it predates the solver's impulses),
+ * so all post-step logic must read position - positionPrev instead —
+ * otherwise writing velocity back erases collision momentum.
+ */
+export function actualVelocity(body: Matter.Body): { x: number; y: number } {
+  const b = body as Matter.Body & { positionPrev: { x: number; y: number } };
+  return { x: b.position.x - b.positionPrev.x, y: b.position.y - b.positionPrev.y };
+}
+
+/** Actual angular velocity from the angle delta (same staleness caveat). */
+export function actualAngularVelocity(body: Matter.Body): number {
+  const b = body as Matter.Body & { anglePrev: number };
+  return b.angle - b.anglePrev;
+}
+
+/**
  * Constant deceleration simulating cloth rolling resistance. Balls slow
  * smoothly to an exact full stop — hard shots roll far, soft shots stop
  * quickly — and never freeze abruptly.
@@ -222,7 +240,8 @@ export function stepPhysics(world: PhysicsWorld): void {
 export function applyClothDrag(world: PhysicsWorld): void {
   const decel = PHYSICS.clothDecel;
   for (const body of world.ballBodies.values()) {
-    const speed = Math.hypot(body.velocity.x, body.velocity.y);
+    const { x: vx, y: vy } = actualVelocity(body);
+    const speed = Math.hypot(vx, vy);
     if (speed === 0) continue;
     if (speed <= decel) {
       Body.setVelocity(body, { x: 0, y: 0 });
@@ -230,15 +249,16 @@ export function applyClothDrag(world: PhysicsWorld): void {
       continue;
     }
     const scale = (speed - decel) / speed;
-    Body.setVelocity(body, { x: body.velocity.x * scale, y: body.velocity.y * scale });
-    Body.setAngularVelocity(body, body.angularVelocity * scale);
+    Body.setVelocity(body, { x: vx * scale, y: vy * scale });
+    Body.setAngularVelocity(body, actualAngularVelocity(body) * scale);
   }
 }
 
 /** Zero out residual motion of settled balls when a shot resolves. */
 export function settleBalls(world: PhysicsWorld): void {
   for (const body of world.ballBodies.values()) {
-    if (Math.hypot(body.velocity.x, body.velocity.y) < 0.5) {
+    const { x, y } = actualVelocity(body);
+    if (Math.hypot(x, y) < 0.5) {
       Body.setVelocity(body, { x: 0, y: 0 });
       Body.setAngularVelocity(body, 0);
     }
