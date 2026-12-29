@@ -285,7 +285,7 @@ export function renderCue(ctx: CanvasRenderingContext2D, state: RenderState): vo
   // the contact point when an object ball is in the path
   const balls = [...state.ballPositions.entries()].map(([id, p]) => ({ id, x: p.x, y: p.y }));
   const prediction = predictShot(state.cueBallPos.x, state.cueBallPos.y, angle, balls);
-  const aimLength = prediction ? prediction.hitDist : 700;
+  const aimLength = prediction ? prediction.hitDist : 500;
 
   ctx.save();
   ctx.strokeStyle = `rgba(255,255,255,${0.15 + power * 0.25})`;
@@ -309,7 +309,7 @@ export function renderCue(ctx: CanvasRenderingContext2D, state: RenderState): vo
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(obj.x + prediction.objectDirX * R, obj.y + prediction.objectDirY * R);
-      ctx.lineTo(obj.x + prediction.objectDirX * (R + 90), obj.y + prediction.objectDirY * (R + 90));
+      ctx.lineTo(obj.x + prediction.objectDirX * (R + 60), obj.y + prediction.objectDirY * (R + 60));
       ctx.stroke();
       ctx.restore();
     }
@@ -324,7 +324,7 @@ export function renderCue(ctx: CanvasRenderingContext2D, state: RenderState): vo
     ctx.setLineDash([4, 4]);
     ctx.beginPath();
     ctx.moveTo(contact.x + prediction.cueDirX * R, contact.y + prediction.cueDirY * R);
-    ctx.lineTo(contact.x + prediction.cueDirX * (R + 90), contact.y + prediction.cueDirY * (R + 90));
+    ctx.lineTo(contact.x + prediction.cueDirX * (R + 60), contact.y + prediction.cueDirY * (R + 60));
     ctx.stroke();
     ctx.restore();
   }
