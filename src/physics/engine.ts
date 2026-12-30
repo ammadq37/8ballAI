@@ -23,17 +23,36 @@ export const PHYSICS = {
   // Ball contacts are nearly frictionless (polished resin)
   ballFriction: 0.001,
   // Ball-ball restitution: firm but not lively — balls transfer momentum
-  // instead of ping-ponging (real pool feel)
-  restitution: 0.85,
-  // Cushions absorb more than balls: controlled rebound, not bouncy
-  railRestitution: 0.75,
+  // instead of ping-ponging (real pool feel). Real pool balls ~0.92-0.98
+  // at high speed, dropping at low speed.
+  restitution: 0.92,
+  // Cushions absorb more than balls: controlled rebound, not bouncy.
+  // Real cushion restitution ~0.7-0.85 depending on speed and cloth.
+  railRestitution: 0.78,
   density: 0.001,
   // Exponential air drag, applied during integration (Body.update) so it
   // scales collision impulses instead of erasing them.
-  frictionAir: 0.003,
+  frictionAir: 0.0025,
   // Constant cloth deceleration (applyClothDrag) brings balls smoothly to
   // an exact full stop; low values let balls roll long distances.
-  clothDecel: 0.01,
+  // Real rolling resistance on pool cloth ~0.01-0.02 g deceleration.
+  clothDecel: 0.012,
+  // Additional velocity-proportional drag: faster balls experience slightly
+  // more resistance (models the transition from rolling to sliding at high
+  // speed, where the ball skids before settling into a roll).
+  clothDragLinear: 0.004,
+  // Spin decay per step: side spin and follow/draw bleed off as the ball
+  // rolls. Real spin persists for several seconds on a rolling ball.
+  spinDecay: 0.995,
+  // Throw effect: tiny tangential velocity transfer between colliding balls
+  // due to contact friction. Real throw is small but noticeable on cut shots.
+  throwEffect: 0.02,
+  // Cushion "grab": side spin (english) changes rebound angle. Higher values
+  // give more pronounced kick off the rail.
+  cushionSpinGrab: 0.35,
+  // Speed below which restitution drops off (slow collisions are inelastic)
+  lowSpeedRestitutionThreshold: 1.5,
+  lowSpeedRestitutionMin: 0.55,
 };
 
 export interface PhysicsWorld {
@@ -154,9 +173,6 @@ export interface BallOptions {
 }
 
 export function createBall(world: PhysicsWorld, opts: BallOptions): Matter.Body {
-  const { width: W, height: H } = TABLE;
-  void W;
-  void H;
   const body = Bodies.circle(opts.x, opts.y, TABLE.ballRadius, {
     restitution: PHYSICS.restitution,
     friction: PHYSICS.ballFriction,
@@ -233,24 +249,56 @@ export function actualAngularVelocity(body: Matter.Body): number {
 }
 
 /**
- * Constant deceleration simulating cloth rolling resistance. Balls slow
- * smoothly to an exact full stop — hard shots roll far, soft shots stop
- * quickly — and never freeze abruptly.
+ * Cloth resistance model. Two components:
+ * 1. Constant deceleration (rolling resistance) — brings balls smoothly to
+ *    an exact full stop regardless of speed.
+ * 2. Velocity-proportional drag — faster balls skid slightly (sliding
+ *    friction exceeds rolling resistance at high speed), so hard shots
+ *    lose a bit more energy early then settle into a smooth roll.
  */
 export function applyClothDrag(world: PhysicsWorld): void {
   const decel = PHYSICS.clothDecel;
+  const linear = PHYSICS.clothDragLinear;
   for (const body of world.ballBodies.values()) {
     const { x: vx, y: vy } = actualVelocity(body);
     const speed = Math.hypot(vx, vy);
     if (speed === 0) continue;
-    if (speed <= decel) {
+    // Total speed loss this step: constant + proportional
+    const loss = decel + speed * linear;
+    if (speed <= loss) {
       Body.setVelocity(body, { x: 0, y: 0 });
       Body.setAngularVelocity(body, 0);
       continue;
     }
-    const scale = (speed - decel) / speed;
+    const scale = (speed - loss) / speed;
     Body.setVelocity(body, { x: vx * scale, y: vy * scale });
-    Body.setAngularVelocity(body, actualAngularVelocity(body) * scale);
+    // Angular velocity decays with the ball's speed (rolling without
+    // slipping ties spin to velocity) plus a small extra spin decay so
+    // side spin bleeds off even while the ball keeps rolling.
+    const spinScale = scale * PHYSICS.spinDecay;
+    Body.setAngularVelocity(body, actualAngularVelocity(body) * spinScale);
+  }
+}
+
+/**
+ * Speed-dependent restitution: slow collisions are more inelastic (energy
+ * lost to cloth contact time and sound), fast collisions are lively.
+ * Applied by temporarily adjusting body restitution before the step.
+ */
+export function applySpeedRestitution(world: PhysicsWorld): void {
+  const threshold = PHYSICS.lowSpeedRestitutionThreshold;
+  const minR = PHYSICS.lowSpeedRestitutionMin;
+  const maxR = PHYSICS.restitution;
+  for (const body of world.ballBodies.values()) {
+    const v = actualVelocity(body);
+    const speed = Math.hypot(v.x, v.y);
+    if (speed >= threshold) {
+      body.restitution = maxR;
+    } else {
+      // Linear falloff from maxR at threshold to minR at rest
+      const t = Math.max(0, speed / threshold);
+      body.restitution = minR + (maxR - minR) * t;
+    }
   }
 }
 
