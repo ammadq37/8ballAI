@@ -8,6 +8,7 @@ import {
   allBallsStopped,
   stepPhysics,
   applyClothDrag,
+  applySpeedRestitution,
   settleBalls,
   actualVelocity,
   TABLE,
@@ -21,6 +22,7 @@ import {
   applySpinOnBallContact,
   applySpinOnRailContact,
   applyImpactSpin,
+  applyThrowEffect,
   applyRollingRotation,
   type RailContact,
 } from './physics/spin';
@@ -33,6 +35,7 @@ import {
   renderBall,
   renderCue,
   renderSpinWidget,
+  renderLighting,
   CANVAS_W,
   CANVAS_H,
   type RenderState,
@@ -46,7 +49,7 @@ import { createControlPanel } from './ui/controlPanel';
 const { Events, Body } = Matter;
 
 const app = document.getElementById('app')!;
-app.style.cssText = 'position:relative; display:flex; flex-direction:column; align-items:center; min-height:100vh; background:#0a0a0a;';
+app.style.cssText = 'position:relative; display:flex; flex-direction:column; align-items:center; min-height:100vh; padding:20px 0 30px; box-sizing:border-box;';
 
 // ---------- Canvas ----------
 const canvas = document.createElement('canvas');
@@ -150,22 +153,48 @@ function showMenu(): void {
   if (menuEl) menuEl.remove();
   menuEl = document.createElement('div');
   menuEl.style.cssText = `
-    position:absolute; inset:0; background:rgba(0,0,0,0.9); z-index:200;
+    position:absolute; inset:0; z-index:200;
+    background: radial-gradient(ellipse at 50% 30%, rgba(30,22,14,0.97), rgba(5,4,3,0.98));
     display:flex; flex-direction:column; align-items:center; justify-content:center;
-    color:#fff; font-family:system-ui,sans-serif; gap:16px; text-align:center; padding:20px;
+    color:#fff; font-family:system-ui,sans-serif; gap:20px; text-align:center; padding:20px;
+    backdrop-filter: blur(8px);
   `;
   menuEl.innerHTML = `
-    <h1 style="font-size:42px; margin:0; color:#ffd700;">8ballAI</h1>
-    <p style="opacity:0.8; max-width:400px;">Realistic 8-ball pool with physics, spin, power, a store, and turn-based multiplayer.</p>
-    <button id="menu-play" style="background:#2a6a3a;color:#fff;border:none;border-radius:8px;padding:14px 40px;font-size:18px;font-weight:700;cursor:pointer;">Play</button>
-    <p style="font-size:12px; opacity:0.5; max-width:360px;">
-      Controls: Drag on the table to aim. Set power with the slider or mouse wheel.
-      Press Shoot (or Space) to strike. Drag the red-dot widget for spin.
-      Mouse and touch supported.
+    <div style="font-size:56px; filter:drop-shadow(0 4px 12px rgba(0,0,0,0.8));">🎱</div>
+    <h1 style="font-size:46px; margin:0; letter-spacing:2px;
+      background:linear-gradient(180deg,#ffe9a0,#ffd700 50%,#b8860b);
+      -webkit-background-clip:text; background-clip:text; color:transparent;
+      filter:drop-shadow(0 2px 8px rgba(255,215,0,0.25));">8ballAI</h1>
+    <p style="opacity:0.75; max-width:420px; margin:0; font-size:15px; line-height:1.5;">
+      Realistic 8-ball pool with physics, spin, power, a store, and turn-based multiplayer.
     </p>
+    <button id="menu-play" style="
+      background:linear-gradient(160deg,#2e7a42,#1e5a2e); color:#fff;
+      border:1px solid rgba(90,200,120,0.4); border-radius:12px;
+      padding:16px 56px; font-size:20px; font-weight:700; cursor:pointer;
+      letter-spacing:2px; text-transform:uppercase;
+      box-shadow:0 4px 24px rgba(46,122,66,0.45), inset 0 1px 0 rgba(255,255,255,0.15);
+    ">Play</button>
+    <div style="font-size:12px; opacity:0.55; max-width:400px; line-height:1.7;
+      background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.08);
+      border-radius:10px; padding:14px 18px;">
+      <div style="color:#b8963e; font-weight:600; margin-bottom:6px; letter-spacing:1px;">CONTROLS</div>
+      Drag on the table to aim · Mouse wheel or slider for power<br/>
+      Press <b>Shoot</b> (or Space) to strike · Drag the red-dot widget for spin<br/>
+      Mouse and touch supported
+    </div>
   `;
   app.appendChild(menuEl);
-  menuEl.querySelector('#menu-play')!.addEventListener('click', () => {
+  const playBtn = menuEl.querySelector('#menu-play') as HTMLButtonElement;
+  playBtn.onmouseenter = () => {
+    playBtn.style.background = 'linear-gradient(160deg,#3a9a52,#2e7a42)';
+    playBtn.style.boxShadow = '0 4px 32px rgba(46,122,66,0.65), inset 0 1px 0 rgba(255,255,255,0.2)';
+  };
+  playBtn.onmouseleave = () => {
+    playBtn.style.background = 'linear-gradient(160deg,#2e7a42,#1e5a2e)';
+    playBtn.style.boxShadow = '0 4px 24px rgba(46,122,66,0.45), inset 0 1px 0 rgba(255,255,255,0.15)';
+  };
+  playBtn.addEventListener('click', () => {
     menuEl!.remove();
     menuEl = null;
     resetGame();
@@ -282,7 +311,7 @@ function shoot(): void {
   if (state.phase !== 'aiming') return;
   if (controls.power < 0.02) return;
 
-  const maxSpeed = 14; // top shot speed — kept low for a slow, controllable pace
+  const maxSpeed = 18; // top shot speed — full-power break speed
   const speed = controls.power * maxSpeed;
   const vx = Math.cos(controls.angle) * speed;
   const vy = Math.sin(controls.angle) * speed;
@@ -375,16 +404,38 @@ function showGameOver(): void {
   if (menuEl) menuEl.remove();
   menuEl = document.createElement('div');
   menuEl.style.cssText = `
-    position:absolute; inset:0; background:rgba(0,0,0,0.9); z-index:200;
+    position:absolute; inset:0; z-index:200;
+    background: radial-gradient(ellipse at 50% 30%, rgba(30,22,14,0.97), rgba(5,4,3,0.98));
     display:flex; flex-direction:column; align-items:center; justify-content:center;
-    color:#fff; font-family:system-ui,sans-serif; gap:16px;
+    color:#fff; font-family:system-ui,sans-serif; gap:20px;
+    backdrop-filter: blur(8px);
   `;
   const winner = state.players[state.winner ?? 0];
   menuEl.innerHTML = `
-    <h1 style="font-size:36px; margin:0; color:#ffd700;">${winner.name} Wins!</h1>
-    <div style="font-size:18px;">Wallet: ${state.players[0].name} ${state.players[0].wallet}c · ${state.players[1].name} ${state.players[1].wallet}c</div>
-    <button id="go-again" style="background:#2a6a3a;color:#fff;border:none;border-radius:8px;padding:12px 32px;font-size:16px;font-weight:700;cursor:pointer;">Play Again</button>
-    <button id="to-store" style="background:#8a6a1a;color:#fff;border:none;border-radius:8px;padding:12px 32px;font-size:16px;font-weight:700;cursor:pointer;">Visit Store</button>
+    <div style="font-size:64px; filter:drop-shadow(0 4px 16px rgba(255,215,0,0.4));">🏆</div>
+    <h1 style="font-size:40px; margin:0; letter-spacing:1px;
+      background:linear-gradient(180deg,#ffe9a0,#ffd700 50%,#b8860b);
+      -webkit-background-clip:text; background-clip:text; color:transparent;
+      filter:drop-shadow(0 2px 8px rgba(255,215,0,0.25));">${winner.name} Wins!</h1>
+    <div style="font-size:16px; opacity:0.85; background:rgba(255,255,255,0.05);
+      border:1px solid rgba(184,150,62,0.25); border-radius:12px; padding:14px 24px;">
+      Wallet: <span style="color:#ffd700; font-weight:700;">${state.players[0].name} ${state.players[0].wallet}c</span>
+      · <span style="color:#ffd700; font-weight:700;">${state.players[1].name} ${state.players[1].wallet}c</span>
+    </div>
+    <div style="display:flex; gap:14px;">
+      <button id="go-again" style="
+        background:linear-gradient(160deg,#2e7a42,#1e5a2e);color:#fff;
+        border:1px solid rgba(90,200,120,0.4);border-radius:10px;
+        padding:14px 36px;font-size:16px;font-weight:700;cursor:pointer;
+        box-shadow:0 2px 12px rgba(46,122,66,0.4);
+      ">Play Again</button>
+      <button id="to-store" style="
+        background:linear-gradient(160deg,#8a6a1a,#6a4e0e);color:#fff;
+        border:1px solid rgba(255,215,0,0.3);border-radius:10px;
+        padding:14px 36px;font-size:16px;font-weight:700;cursor:pointer;
+        box-shadow:0 2px 12px rgba(138,106,26,0.4);
+      ">Visit Store</button>
+    </div>
   `;
   app.appendChild(menuEl);
   menuEl.querySelector('#go-again')!.addEventListener('click', () => {
@@ -494,6 +545,7 @@ function render(): void {
   }
   renderCue(ctx, rs);
   renderSpinWidget(ctx, rs.cueBallPos, rs.spinX, rs.spinY, state.phase === 'aiming' && !shotActive);
+  renderLighting(ctx);
 }
 
 function loop(_now: number): void {
@@ -508,6 +560,9 @@ function loop(_now: number): void {
     for (const [id, body] of world.ballBodies.entries()) {
       preVelocities.set(id, actualVelocity(body));
     }
+    // Speed-dependent restitution before the step: slow collisions are
+    // inelastic, fast ones lively (real pool ball behavior).
+    applySpeedRestitution(world);
     // Fixed timestep physics
     stepPhysics(world);
     applyClothDrag(world);
@@ -518,6 +573,7 @@ function loop(_now: number): void {
       pendingRailContact = null;
     }
     applySpinOnBallContact(world, shotSpin, preVelocities.get(0) ?? null);
+    applyThrowEffect(world, preVelocities);
     applyImpactSpin(world, preVelocities);
     applyRollingRotation(world);
     detectFirstContact();

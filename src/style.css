@@ -1,8 +1,10 @@
 html, body {
   margin: 0;
   padding: 0;
-  background: #0a0a0a;
+  background: radial-gradient(ellipse at 50% 0%, #1a1410 0%, #0a0806 60%, #050403 100%);
+  background-attachment: fixed;
   overflow-x: hidden;
+  min-height: 100vh;
 }
 
 #app {
@@ -11,4 +13,25 @@ html, body {
 
 button {
   font-family: system-ui, sans-serif;
+  transition: background 0.15s ease, transform 0.1s ease, box-shadow 0.15s ease;
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+button:disabled {
+  cursor: default;
+}
+
+input[type='range'] {
+  transition: filter 0.15s ease;
+}
+
+input[type='range']:hover {
+  filter: brightness(1.2);
+}
+
+canvas {
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6), 0 4px 16px rgba(0, 0, 0, 0.5);
 }
